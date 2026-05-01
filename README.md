@@ -7,6 +7,7 @@ Reliable, type-safe utilities for Node.js and TypeScript:
 - `pLimit` for concurrency control
 - `memoize` with TTL, max size, and custom keying
 - `deepMerge` for safe recursive object merging
+- File reading: text, JSON, bytes, line-stream, batch, BOM strip, size cap
 - Runtime guards: `isDefined`, `isNonEmptyString`, `isPlainObject`
 - Realistic name generators with uniqueness helpers
 - Postal-code/address utilities with USPS-first US verification
@@ -25,6 +26,7 @@ Built in strict TypeScript and published as both **ESM + CJS** with bundled `.d.
   - [`pLimit(concurrency)`](#plimitconcurrency)
   - [`memoize(fn, options?)`](#memoizefn-options)
   - [`deepMerge(a, b)`](#deepmergea-b)
+  - [Read utilities (`read*`)](#read-utilities-read)
   - [Guards](#guards)
   - [Error classes](#error-classes)
 - [Utility domains](#utility-domains)
@@ -64,6 +66,9 @@ Without configured providers/keys, address methods cannot verify real addresses.
 - API calls: `retry` + `withTimeout`
 - Concurrency: `pLimit`
 - Derived caching: `memoize`
+- Loading config: `readJsonFile<T>` (or `readJsoncFile` for `tsconfig`-style files)
+- Scanning files: `readTextFiles` (concurrent) / `readTextFilesSettled` (tolerate failures)
+- Streaming logs: `readLines` (bounded-memory line iterator)
 - Test data names: `generateFullName` or `generateUniqueFullName`
 - Real address validation: `getValidAddressByPostalCode` / `verifyAddress` with provider keys
 
@@ -77,7 +82,11 @@ import {
   memoize,
   deepMerge,
   isDefined,
+  readJsonFile,
 } from "reliable-node-utils";
+
+interface AppConfig { baseUrl: string }
+const config = await readJsonFile<AppConfig>("./config.json");
 
 const limit = pLimit(2);
 
@@ -85,7 +94,10 @@ const fetchJson = (url: string) =>
   withTimeout(() => fetch(url).then((r) => r.json()), 5000);
 
 const safeFetch = (url: string) =>
-  retry(() => fetchJson(url), { maxAttempts: 3, baseDelayMs: 250 });
+  retry(() => fetchJson(`${config.baseUrl}${url}`), {
+    maxAttempts: 3,
+    baseDelayMs: 250,
+  });
 
 const cachedUser = memoize(
   async (id: string) => safeFetch(`/api/users/${id}`),
@@ -101,17 +113,27 @@ const clean = arr.filter(isDefined);
 ### JavaScript (CJS)
 
 ```js
-const { retry, withTimeout, pLimit, memoize, deepMerge } = require("reliable-node-utils");
+const {
+  retry,
+  withTimeout,
+  pLimit,
+  memoize,
+  deepMerge,
+  readJsonFile,
+} = require("reliable-node-utils");
 
-const limit = pLimit(3);
+(async () => {
+  const config = await readJsonFile("./config.json");
 
-const get = memoize(
-  async (id) => withTimeout(fetch(`/api/${id}`).then((r) => r.json()), 3000),
-  { maxSize: 100 }
-);
+  const limit = pLimit(3);
+  const get = memoize(
+    async (id) =>
+      withTimeout(fetch(`${config.baseUrl}/api/${id}`).then((r) => r.json()), 3000),
+    { maxSize: 100 }
+  );
 
-const run = async () =>
-  retry(() => limit(() => get("123")), { maxAttempts: 4, baseDelayMs: 200 });
+  await retry(() => limit(() => get("123")), { maxAttempts: 4, baseDelayMs: 200 });
+})();
 ```
 
 ## Compatibility
@@ -276,6 +298,158 @@ const merged = deepMerge(
 // => { service: { retries: 3, tags: ["b"] } }
 ```
 
+### Read utilities (`read*`)
+
+Type-safe wrappers around `node:fs` for the most common patterns: text, JSON,
+binary, line-streaming, and batch reads. All async variants accept an
+`AbortSignal` and reject with the project's `AbortError`. Filesystem failures
+are wrapped in `IoError` with `code` and `path` context.
+
+| Function | Purpose |
+| --- | --- |
+| `readTextFile(path, opts?)` / `readTextFileSync` | Read a file as text (default UTF-8) |
+| `readTextFileIfExists(path, opts?)` / `...Sync` | Same, but returns `fallback` (default `null`) on `ENOENT` |
+| `readBytes(path, opts?)` / `readBytesSync` | Read a file as a `Buffer` |
+| `readJsonFile<T>(path, opts?)` / `...Sync` | Read + `JSON.parse`, generic-typed; supports `validate` hook |
+| `readJsonFileIfExists<T,F>(path, opts?)` / `...Sync` | Same, returns `fallback` on `ENOENT` |
+| `readJsoncFile<T>(path, opts?)` / `...Sync` | Read JSON-with-comments (strips `//`, `/* */`, trailing commas) |
+| `readTextFiles(paths, opts?)` | Concurrent batch text read with `concurrency` cap (uses `pLimit`) |
+| `readTextFilesSettled(paths, opts?)` | Same, never rejects per file — returns `ReadTextFileResult[]` |
+| `readTextFilesAsRecord(paths, opts?)` | Same, returns `Record<path, contents>` (later input wins on duplicates) |
+| `readLines(path, opts?)` | `AsyncIterable<string>` — bounded-memory line stream |
+| `pathExists(path)` / `pathExistsSync` | Boolean existence check |
+| `isScriptSourcePath(path)` | True for `.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs` |
+| `SCRIPT_SOURCE_EXTENSIONS` | The canonical extension list |
+| `UTF8_BOM` | The UTF-8 byte-order-mark constant (`"\uFEFF"`) — useful when you need to write or test for one |
+| `read.*` | Grouped namespace (`read.text`, `read.json`, `read.lines`, ...) for ergonomic imports |
+
+**Result types**
+
+- `ReadTextFileResult` — per-file outcome from `readTextFilesSettled`:
+  `{ path: string; ok: true; value: string } | { path: string; ok: false; error: unknown }`
+
+**Common options**
+
+- `encoding?: BufferEncoding` (default `"utf8"`) — text reads
+- `signal?: AbortSignal` — async reads only
+- `stripBom?: boolean` — strip leading UTF-8 BOM. Default `false` for `readTextFile`,
+  **`true`** for `readJsonFile` / `readJsoncFile` / `readLines`
+- `maxBytes?: number` — `stat`-based size cap; throws `IoError` (`ERR_FILE_TOO_LARGE`)
+- `concurrency?: number` (default `8`) — batch readers only
+- `reviver?` — JSON readers only; passed to `JSON.parse`
+- `validate?: (v: unknown) => T` — JSON readers; runtime narrowing (e.g. `zod`/`valibot`)
+- `allowTrailingCommas?: boolean` (default `true`) — `readJsoncFile` only
+- `fallback?: F` — `readTextFileIfExists` / `readJsonFileIfExists` only
+
+**Throws**
+
+- `TypeError` — invalid options (path, encoding, signal, maxBytes, concurrency)
+- `AbortError` — pre-aborted or mid-flight `signal`
+- `IoError` — wraps `ENOENT`, `EACCES`, `EISDIR`, `ERR_FILE_TOO_LARGE`, etc., with `code` and `path`
+- `SyntaxError` — `readJsonFile` / `readJsoncFile` parse failures (message includes the file path)
+
+**`*IfExists` behavior**
+
+`readTextFileIfExists` and `readJsonFileIfExists` only swallow `ENOENT` —
+returning `fallback` (default `null`). All other errors still throw:
+permission failures (`IoError` with `code: "EACCES"`), the path being a
+directory (`code: "EISDIR"`), and (for the JSON variant) `SyntaxError` on
+malformed contents. Use them for *optional* files, not *forgiving* parsing.
+
+**Example: typed config + cancellable text read**
+
+```ts
+import {
+  readJsonFile,
+  readTextFile,
+  AbortError,
+  IoError,
+} from "reliable-node-utils";
+
+interface AppConfig { port: number; templatesDir: string }
+
+const config = await readJsonFile<AppConfig>("./config.json", {
+  maxBytes: 1 * 1024 * 1024,
+});
+
+try {
+  const html = await readTextFile(`${config.templatesDir}/index.html`, {
+    signal: AbortSignal.timeout(2000),
+    stripBom: true,
+  });
+  send(html);
+} catch (err) {
+  if (err instanceof AbortError) return;
+  if (err instanceof IoError && err.code === "ENOENT") return send404();
+  throw err;
+}
+```
+
+**Example: scan, filter, and stream large logs**
+
+```ts
+import {
+  isScriptSourcePath,
+  readLines,
+  readTextFiles,
+} from "reliable-node-utils";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+
+const entries = await readdir("./src", { withFileTypes: true });
+const sources = entries
+  .filter((e) => e.isFile() && isScriptSourcePath(e.name))
+  .map((e) => join("./src", e.name));
+
+const contents = await readTextFiles(sources, { concurrency: 16 });
+console.log(`scanned ${sources.length} sources`);
+
+for await (const line of readLines("./server.log")) {
+  if (line.includes("ERROR")) console.log(line);
+}
+```
+
+**Example: tsconfig (JSONC) + schema-validated config + batched-with-failures**
+
+```ts
+import { z } from "zod";
+import {
+  read,
+  readJsoncFile,
+  readTextFilesSettled,
+  type ReadTextFileResult,
+} from "reliable-node-utils";
+
+// JSON-with-comments + trailing commas
+const tsconfig = await readJsoncFile<{ compilerOptions: { target: string } }>(
+  "./tsconfig.json"
+);
+
+// runtime-validated typed config
+const ConfigSchema = z.object({ port: z.number(), name: z.string() });
+type Config = z.infer<typeof ConfigSchema>;
+const config = await read.json<Config>("./config.json", {
+  validate: (v) => ConfigSchema.parse(v),
+});
+
+// don't let one bad file kill the batch
+const settled: ReadTextFileResult[] = await readTextFilesSettled(
+  ["a.ts", "missing.ts", "b.ts"]
+);
+const failures = settled.filter((r) => !r.ok);
+```
+
+**Grouped `read.*` namespace**
+
+```ts
+import { read } from "reliable-node-utils";
+
+const cfg = await read.json<{ port: number }>("./config.json");
+const opt = await read.textIfExists("./.env", { fallback: "" });
+const map = await read.textsAsRecord(["a.ts", "b.ts"]);
+for await (const line of read.lines("./big.log")) { /* ... */ }
+```
+
 ### Guards
 
 - `isDefined<T>(value: T | null | undefined): value is T`
@@ -294,6 +468,7 @@ const defined = values.filter(isDefined); // string[]
 - `AbortError`
 - `TimeoutError`
 - `RetryExhaustedError`
+- `IoError` — read-utility filesystem failures; carries `code` and `path`
 
 These classes are exported for `instanceof` checks.
 
@@ -467,6 +642,11 @@ Legacy alias: `updateKey`.
   Use your own `AbortController` in underlying APIs (like `fetch`) when cancellation is needed.
 - `memoize` default keying uses `JSON.stringify(args)`; for complex or non-serializable args, provide `keyFn`.
 - `deepMerge` is intentionally conservative and only deeply merges plain objects.
+- Read utilities — `maxBytes` adds one extra `stat` call per read; skip it for hot paths where you already trust the input.
+- Read utilities — `readLines` treats both `\n` and `\r\n` as terminators (uses `readline` with `crlfDelay: Infinity`), so files written on Windows behave identically to POSIX.
+- Read utilities — `readJsoncFile` strips comments and trailing commas in a single **string-aware** pass; `//`, `/* */`, and `,` inside JSON string literals are preserved verbatim.
+- Read utilities — `readTextFilesSettled` never rejects per file; aborts via `signal` surface as failure entries on each in-flight result, so the batch always resolves to one entry per input.
+- Read utilities — every async reader's `AbortError` is the project's `AbortError` (from `errors.ts`), not Node's native `DOMException`, so `instanceof AbortError` works consistently across `retry`, `withTimeout`, and the read module.
 
 ## Versioning and deprecation
 

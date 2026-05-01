@@ -39,6 +39,44 @@ export {
 export { updateJsonValues, updateJsonData } from "./json/index.js";
 
 export {
+  readTextFile,
+  readTextFileSync,
+  readTextFileIfExists,
+  readTextFileIfExistsSync,
+  readBytes,
+  readBytesSync,
+  readJsonFile,
+  readJsonFileSync,
+  readJsonFileIfExists,
+  readJsonFileIfExistsSync,
+  readJsoncFile,
+  readJsoncFileSync,
+  readTextFiles,
+  readTextFilesSettled,
+  readTextFilesAsRecord,
+  readLines,
+  pathExists,
+  pathExistsSync,
+  isScriptSourcePath,
+  SCRIPT_SOURCE_EXTENSIONS,
+  UTF8_BOM,
+  read,
+  type ReadGuardOptions,
+  type ReadTextFileOptions,
+  type ReadTextFileSyncOptions,
+  type ReadTextFileIfExistsOptions,
+  type ReadBytesOptions,
+  type ReadJsonFileOptions,
+  type ReadJsonFileSyncOptions,
+  type ReadJsonFileIfExistsOptions,
+  type ReadJsoncFileOptions,
+  type ReadJsoncFileSyncOptions,
+  type ReadTextFilesOptions,
+  type ReadTextFileResult,
+  type ReadLinesOptions,
+} from "./read/index.js";
+
+export {
   getRelativeDate,
   getDate,
   getCurrentTimeInTimeZone,
@@ -92,4 +130,4 @@ export {
   type CanadaPostAddressProviderOptions,
 } from "./address/index.js";
 
-export { AbortError, TimeoutError, RetryExhaustedError } from "./errors.js";
+export { AbortError, TimeoutError, RetryExhaustedError, IoError } from "./errors.js";

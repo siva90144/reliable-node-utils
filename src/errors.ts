@@ -43,3 +43,22 @@ export class RetryExhaustedError extends UtilsError {
     super(message, { ...options, cause: lastError });
   }
 }
+
+/**
+ * Thrown by file I/O utilities to wrap underlying Node.js filesystem errors
+ * with extra context (`code`, `path`) while preserving the original via `cause`.
+ *
+ * @public
+ */
+export class IoError extends UtilsError {
+  override readonly name = "IoError";
+
+  constructor(
+    message: string,
+    public readonly code: string | undefined,
+    public readonly path: string | undefined,
+    options?: { cause?: unknown }
+  ) {
+    super(message, options);
+  }
+}

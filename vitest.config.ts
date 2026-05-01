@@ -10,7 +10,10 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "lcov", "html"],
       include: ["src/**/*.ts"],
-      exclude: ["src/**/index.ts", "src/address/types.ts", "**/*.test.ts"],
+      // Only exclude the top-level barrel and pure type files. Nested
+      // `index.ts` files (e.g. src/read/index.ts) are real implementation
+      // and must be measured.
+      exclude: ["src/index.ts", "src/address/types.ts", "**/*.test.ts"],
       thresholds: {
         statements: 90,
         branches: 90,
